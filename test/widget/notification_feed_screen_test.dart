@@ -57,6 +57,24 @@ class _FakeApi implements NotificationApiService {
     readIds.add(id);
     if (failMarkRead) throw StateError('network gone');
   }
+
+  @override
+  Future<({bool budgetAlerts, bool priceAlerts, bool recurringAlerts})>
+      fetchPreferences() async =>
+          (budgetAlerts: true, priceAlerts: true, recurringAlerts: true);
+
+  @override
+  Future<({bool budgetAlerts, bool priceAlerts, bool recurringAlerts})>
+      updatePreferences({
+    bool? budgetAlerts,
+    bool? priceAlerts,
+    bool? recurringAlerts,
+  }) async =>
+          (
+            budgetAlerts: budgetAlerts ?? true,
+            priceAlerts: priceAlerts ?? true,
+            recurringAlerts: recurringAlerts ?? true,
+          );
 }
 
 /// Feed provider cần trạng thái "đã đăng nhập" (chưa đăng nhập → feed rỗng

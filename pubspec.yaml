@@ -30,7 +30,8 @@ dependencies:
   camera: ^0.10.5+9
   http: ^1.2.1
 
-  # Auth — lưu token/user (swap sang flutter_secure_storage khi cần)
+  # Auth — lưu token mã hoá (Android Keystore / iOS Keychain) + fallback/prefs
+  flutter_secure_storage: ^9.2.2
   shared_preferences: ^2.2.3
 
   # Utils

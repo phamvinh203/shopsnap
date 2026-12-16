@@ -29,7 +29,7 @@ class ApiClient {
 
   ApiClient({http.Client? client, TokenStorage? storage})
       : _http   = client ?? http.Client(),
-        storage = storage ?? SharedPreferencesTokenStorage();
+        storage = storage ?? SecureTokenStorage();
 
   // ── API chính ─────────────────────────────────────────────────────────────
 

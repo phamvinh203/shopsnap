@@ -122,4 +122,35 @@ class NotificationApiService {
   /// nuốt (im lặng): mark-read thất bại không được làm vỡ UI feed.
   Future<void> markRead(String id) =>
       _client.patch('/notifications/$id/read', auth: true);
+
+  /// GET /notifications/preferences — đồng bộ cấu hình thông báo từ server.
+  Future<({bool budgetAlerts, bool priceAlerts, bool recurringAlerts})> fetchPreferences() async {
+    final data = await _client.get('/notifications/preferences', auth: true);
+    final map = Map<String, dynamic>.from(data as Map);
+    return (
+      budgetAlerts: map['budget_alerts'] != false,
+      priceAlerts: map['price_alerts'] != false,
+      recurringAlerts: map['recurring_alerts'] != false,
+    );
+  }
+
+  /// PATCH /notifications/preferences — cập nhật từng phần cấu hình thông báo lên server.
+  Future<({bool budgetAlerts, bool priceAlerts, bool recurringAlerts})> updatePreferences({
+    bool? budgetAlerts,
+    bool? priceAlerts,
+    bool? recurringAlerts,
+  }) async {
+    final body = <String, dynamic>{
+      if (budgetAlerts != null) 'budget_alerts': budgetAlerts,
+      if (priceAlerts != null) 'price_alerts': priceAlerts,
+      if (recurringAlerts != null) 'recurring_alerts': recurringAlerts,
+    };
+    final data = await _client.patch('/notifications/preferences', auth: true, body: body);
+    final map = Map<String, dynamic>.from(data as Map);
+    return (
+      budgetAlerts: map['budget_alerts'] != false,
+      priceAlerts: map['price_alerts'] != false,
+      recurringAlerts: map['recurring_alerts'] != false,
+    );
+  }
 }

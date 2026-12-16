@@ -25,8 +25,8 @@ http.Response okJson(dynamic data, {int status = 200}) =>
 
 void main() {
   setUpAll(() async {
-    registerFallbackValue(SyncPushDto(changes: []));
-    registerFallbackValue(ItemModel(
+    registerFallbackValue(const SyncPushDto(changes: []));
+    registerFallbackValue(const ItemModel(
       id: 'fallback',
       name: 'fallback',
       price: 0,
@@ -106,7 +106,7 @@ void main() {
     });
 
     test('SyncQueueRecord toSyncItemDto mapping table names', () {
-      final r1 = SyncQueueRecord(
+      const r1 = SyncQueueRecord(
         id: 'q1',
         entityType: 'item',
         entityId: 'id1',
@@ -116,7 +116,7 @@ void main() {
       );
       expect(r1.toSyncItemDto().table, 'items');
 
-      final r2 = SyncQueueRecord(
+      const r2 = SyncQueueRecord(
         id: 'q2',
         entityType: 'budget',
         entityId: 'id2',
@@ -126,7 +126,7 @@ void main() {
       );
       expect(r2.toSyncItemDto().table, 'budgets');
 
-      final r3 = SyncQueueRecord(
+      const r3 = SyncQueueRecord(
         id: 'q3',
         entityType: 'category',
         entityId: 'id3',
@@ -155,7 +155,7 @@ void main() {
         }),
       ));
 
-      final dto = SyncPushDto(
+      const dto = SyncPushDto(
         changes: [
           SyncItemDto(
             clientId: 'it-1',
@@ -249,7 +249,7 @@ void main() {
       when(() => mockQueueDao.getLastSyncedAt())
           .thenAnswer((_) async => 1000);
       when(() => mockApiService.pull(since: 1000))
-          .thenAnswer((_) async => SyncPullResponse(
+          .thenAnswer((_) async => const SyncPullResponse(
                 changes: [],
                 serverTimestamp: 2000,
                 hasMore: false,
@@ -287,7 +287,7 @@ void main() {
           .thenAnswer((_) async => null);
 
       when(() => mockApiService.push(any()))
-          .thenAnswer((_) async => SyncPushResponse(
+          .thenAnswer((_) async => const SyncPushResponse(
                 applied: 1,
                 conflicts: [],
                 serverTimestamp: 2500,
@@ -355,7 +355,7 @@ void main() {
           .thenAnswer((_) async => null);
 
       when(() => mockApiService.push(any()))
-          .thenAnswer((_) async => SyncPushResponse(
+          .thenAnswer((_) async => const SyncPushResponse(
                 applied: 0,
                 conflicts: [
                   SyncConflict(
@@ -382,7 +382,7 @@ void main() {
           .thenAnswer((_) async {});
 
       when(() => mockApiService.pull(since: null))
-          .thenAnswer((_) async => SyncPullResponse(
+          .thenAnswer((_) async => const SyncPullResponse(
                 changes: [],
                 serverTimestamp: 2000,
                 hasMore: false,
@@ -400,7 +400,7 @@ void main() {
     });
 
     test('sync() khi API ném Exception: ghi nhận lỗi, tăng retry và trả isSuccess false', () async {
-      final pendingItem = SyncQueueRecord(
+      const pendingItem = SyncQueueRecord(
         id: 'q-err',
         entityType: 'item',
         entityId: 'it-err',

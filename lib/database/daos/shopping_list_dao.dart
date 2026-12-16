@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
@@ -16,10 +18,14 @@ class CreateShoppingListItemDto {
 
 /// DAO bảng `shopping_list_items` (F-#6).
 ///
-/// ⚠️ LOCAL-ONLY theo thiết kế (AC 6.17): KHÔNG method nào ghi vào
-/// `sync_queue` — shopping_list không được gửi lên server (whitelist DTO của
-/// BE chưa chứa entity này, push sẽ 400). Test
-/// `test/unit/shopping_list_no_sync_test.dart` khoá invariant này.
+/// Sync ĐÃ MỞ KHOÁ theo contract `api-spec-v2.md` §3 (BE commit 2a0a794 thêm
+/// `'shopping_list'` vào whitelist `@IsIn` của SyncItemDto — trước đây push
+/// sẽ 400; tên bảng BE ≠ bảng local): insert/toggle/update/delete enqueue
+/// `sync_queue` với payload = nguyên row local, LWW theo `updated_at`.
+///
+/// `markAlertFired` / `clearUnseenAlerts` là trạng thái alert CỤC BỘ của
+/// thiết bị (dedup AC 6.15, badge AC 6.13) — cố ý KHÔNG enqueue để không
+/// churn LWW và không bật/tắt badge lẫn nhau giữa các thiết bị.
 class ShoppingListItemDao {
   final Database db;
 
@@ -71,6 +77,7 @@ class ShoppingListItemDao {
       updatedAt: now,
     );
     await db.insert('shopping_list_items', item.toMap());
+    await _enqueue(item.id, 'INSERT', item.toMap(), item.updatedAt);
     return item;
   }
 
@@ -92,6 +99,9 @@ class ShoppingListItemDao {
       [now, id],
     );
     final item = await findById(id);
+    if (item != null) {
+      await _enqueue(id, 'UPDATE', item.toMap(), item.updatedAt);
+    }
     return item == null ? false : (column == 'checked' ? item.checked : item.watched);
   }
 
@@ -121,14 +131,24 @@ class ShoppingListItemDao {
       where: 'id = ?',
       whereArgs: [id],
     );
+    final updated = await findById(id);
+    if (updated != null) {
+      await _enqueue(id, 'UPDATE', updated.toMap(), updated.updatedAt);
+    }
   }
 
   /// Xoá dòng — xoá cứng, KHÔNG dialog xác nhận, KHÔNG soft delete (AC 6.5).
-  Future<int> delete(String id) => db.delete(
-        'shopping_list_items',
-        where: 'id = ?',
-        whereArgs: [id],
-      );
+  /// Enqueue DELETE TRƯỚC khi xoá (row không còn để đọc sau) — thiết bị khác
+  /// biết qua sync (`api-spec-v2.md` §3, server chỉ lưu SyncRecord).
+  Future<int> delete(String id) async {
+    await _enqueue(id, 'DELETE', {'id': id},
+        DateTime.now().millisecondsSinceEpoch);
+    return db.delete(
+      'shopping_list_items',
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
 
   /// Ghi nhận đã alert ở mức giá [price] cho lần giảm này (AC 6.15) + bật cờ
   /// badge chưa xem (AC 6.13).
@@ -158,5 +178,43 @@ class ShoppingListItemDao {
       'SELECT COUNT(*) AS c FROM shopping_list_items WHERE has_unseen_alert = 1',
     );
     return (rows.first['c'] as num?)?.toInt() ?? 0;
+  }
+
+  /// Ghi dòng nhận từ sync (pull / conflict server_wins) — KHÔNG enqueue lại
+  /// (tránh vòng lặp sync), không đụng `updated_at` (LWW đã quyết ở tầng
+  /// SyncEngine). Caller chịu trách nhiệm so LWW theo `updatedAt`.
+  Future<void> upsertSynced(ShoppingListItem item) async {
+    await db.insert(
+      'shopping_list_items',
+      item.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  /// Xóa cứng khi pull/apply DELETE từ thiết bị khác — KHÔNG enqueue lại
+  /// (khác [delete] của user, có enqueue).
+  Future<int> deleteSynced(String id) => db.delete(
+        'shopping_list_items',
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+
+  /// Đẩy thay đổi vào sync queue — `updatedAt` = `updated_at` của row để
+  /// server LWW so đúng mốc.
+  Future<void> _enqueue(
+    String entityId,
+    String operation,
+    Map<String, dynamic> payload,
+    int updatedAt,
+  ) async {
+    await db.insert('sync_queue', {
+      'id': _uuid.v4(),
+      'entity_type': 'shopping_list_item',
+      'entity_id': entityId,
+      'operation': operation,
+      'payload': jsonEncode(payload),
+      'created_at': updatedAt,
+      'retry_count': 0,
+    });
   }
 }

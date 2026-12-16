@@ -37,12 +37,17 @@ class SyncQueueRecord {
   );
 
   SyncItemDto toSyncItemDto() {
-    // Map entity_type (item, budget, category) sang tên bảng backend
+    // Map entity_type (item, budget, category…) sang tên bảng backend.
+    // M-2/F-#6 sync mở khoá theo api-spec-v2.md §3: whitelist BE giờ gồm
+    // 'recurring_expenses' + 'shopping_list' — tên bảng BE ≠ entityType local
+    // (shopping list bảng local là shopping_list_items) nên map tường minh.
     final table = switch (entityType) {
       'item' => 'items',
       'budget' => 'budgets',
       'category' => 'categories',
       'price_history' => 'price_history',
+      'recurring_expense' => 'recurring_expenses',
+      'shopping_list_item' => 'shopping_list',
       _ => '${entityType}s',
     };
 

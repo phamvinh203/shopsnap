@@ -55,7 +55,8 @@ void main() {
     calls.clear();
 
     const id = 123456;
-    final when = DateTime(2026, 10, 4, 9, 0);
+    final base = DateTime.now().add(const Duration(days: 7));
+    final when = DateTime(base.year, base.month, base.day, 9, 0);
     await NotificationService.scheduleRecurringReminder(
         notificationId: id, when: when);
 
@@ -77,9 +78,10 @@ void main() {
 
     // Caller CÓ dữ liệu nhạy cảm trong tay nhưng KHÔNG truyền được vào API —
     // signature chỉ nhận id + thời điểm (khóa ở tầng chữ hàm).
+    final base = DateTime.now().add(const Duration(days: 7));
     await NotificationService.scheduleRecurringReminder(
       notificationId: recurringNotificationId('entry-with-200000-vnd'),
-      when: DateTime(2026, 10, 4, 9, 0),
+      when: DateTime(base.year, base.month, base.day, 9, 0),
     );
 
     final scheduled = scheduledArgs();

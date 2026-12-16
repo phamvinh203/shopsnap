@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
@@ -29,13 +31,18 @@ class CreateRecurringExpenseDto {
 
 /// DAO bảng `recurring_expenses` (M-2).
 ///
-/// ⚠️ LOCAL-ONLY theo thiết kế (AC 4.15 [CONTRACT-PENDING]): KHÔNG method nào
-/// ghi vào `sync_queue` — recurring không được gửi lên server (whitelist DTO
-/// của BE chưa chứa entity này, push sẽ 400). Test
-/// `test/unit/recurring_expense_dao_test.dart` khoá invariant này.
+/// Sync ĐÃ MỞ KHOÁ theo contract `api-spec-v2.md` §3 (BE commit 2a0a794
+/// thêm `'recurring_expenses'` vào whitelist `@IsIn` của SyncItemDto — trước
+/// đây push sẽ 400): insert/updateFields/setActive enqueue `sync_queue` với
+/// payload = nguyên row local (mirror schema v6, LWW theo `updated_at`).
 ///
-/// KHÔNG có xóa cứng (out of scope — tắt qua [setActive] là đủ, giữ lịch sử
-/// khai báo, AC 4.5).
+/// `setLastReminderCycle` là trạng thái máy nhắc CỤC BỘ (dedup chu kỳ của
+/// thiết bị này — AC 4.12) — cố ý KHÔNG enqueue để không churn LWW và không
+/// tắt nhắc lẫn nhau giữa các thiết bị.
+///
+/// KHÔNG có xóa cứng user-facing (out of scope — tắt qua [setActive] là đủ,
+/// giữ lịch sử khai báo, AC 4.5). [deleteSynced] chỉ dành cho pull/apply khi
+/// thiết bị KHÁC xóa entry qua REST DELETE (`api-spec-v2.md` §1.7).
 class RecurringExpenseDao {
   final Database db;
 
@@ -99,6 +106,7 @@ class RecurringExpenseDao {
       updatedAt: now,
     );
     await db.insert('recurring_expenses', entry.toMap());
+    await _enqueue(entry.id, 'INSERT', entry.toMap(), entry.updatedAt);
     return entry;
   }
 
@@ -135,6 +143,10 @@ class RecurringExpenseDao {
       where: 'id = ?',
       whereArgs: [id],
     );
+    final updated = await findById(id);
+    if (updated != null) {
+      await _enqueue(id, 'UPDATE', updated.toMap(), updated.updatedAt);
+    }
   }
 
   /// Bật/tắt nhắc (AC 4.5/4.6) — toggle `is_active`, KHÔNG xóa dữ liệu.
@@ -150,11 +162,15 @@ class RecurringExpenseDao {
       whereArgs: [id],
     );
     final entry = await findById(id);
+    if (entry != null) {
+      await _enqueue(id, 'UPDATE', entry.toMap(), entry.updatedAt);
+    }
     return entry?.isActive ?? false;
   }
 
   /// Ghi chu kỳ ('yyyy-MM') vừa đặt lịch nhắc — dedup nhắc theo chu kỳ
-  /// (AC 4.12, pattern AC 6.15).
+  /// (AC 4.12, pattern AC 6.15). Trạng thái máy nhắc cục bộ — KHÔNG enqueue
+  /// (xem doc comment class).
   Future<void> setLastReminderCycle(String id, String cycle) async {
     await db.update(
       'recurring_expenses',
@@ -173,5 +189,45 @@ class RecurringExpenseDao {
       where: 'is_active = 1',
     );
     return rows.map((r) => r['match_key'] as String).toSet();
+  }
+
+  /// Ghi entry nhận từ sync (pull / conflict server_wins) — KHÔNG enqueue lại
+  /// (tránh vòng lặp sync), không đụng `updated_at` (LWW đã quyết ở tầng
+  /// SyncEngine). Caller chịu trách nhiệm so LWW theo `updatedAt`.
+  Future<void> upsertSynced(RecurringExpense entry) async {
+    await db.insert(
+      'recurring_expenses',
+      entry.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  /// Xóa cứng khi pull/apply DELETE từ thiết bị khác (server hard delete,
+  /// `api-spec-v2.md` §1.7) — KHÔNG enqueue lại.
+  Future<void> deleteSynced(String id) async {
+    await db.delete(
+      'recurring_expenses',
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  /// Đẩy thay đổi vào sync queue — `updatedAt` = `updated_at` của row để
+  /// server LWW so đúng mốc.
+  Future<void> _enqueue(
+    String entityId,
+    String operation,
+    Map<String, dynamic> payload,
+    int updatedAt,
+  ) async {
+    await db.insert('sync_queue', {
+      'id': _uuid.v4(),
+      'entity_type': 'recurring_expense',
+      'entity_id': entityId,
+      'operation': operation,
+      'payload': jsonEncode(payload),
+      'created_at': updatedAt,
+      'retry_count': 0,
+    });
   }
 }

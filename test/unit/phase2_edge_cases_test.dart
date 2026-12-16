@@ -227,6 +227,10 @@ void main() {
   });
 
   // ── AC 6.20 — xoá dòng watched dọn luôn watch state ───────────────────────
+  // Sync ĐÃ MỞ KHOÁ (api-spec-v2.md §3): delete giờ enqueue DELETE vào
+  // sync_queue để thiết bị khác biết — hợp đồng mới thay invariant AC 6.17 cũ
+  // ("không enqueue") — tầng sync engine được chứng minh ở
+  // shopping_list_no_sync_test.dart / sync_engine_recurring_shopping_test.dart.
   group('AC 6.20 — xoá dòng watched (local-only)', () {
     late _MockDatabase db;
     late ShoppingListItemDao dao;
@@ -234,6 +238,10 @@ void main() {
     setUp(() {
       db = _MockDatabase();
       dao = ShoppingListItemDao(db);
+      when(() => db.insert(any(), any(),
+              nullColumnHack: any(named: 'nullColumnHack'),
+              conflictAlgorithm: any(named: 'conflictAlgorithm')))
+          .thenAnswer((_) async => 1);
       when(() => db.delete(any(),
               where: any(named: 'where'), whereArgs: any(named: 'whereArgs')))
           .thenAnswer((_) async => 1);
@@ -259,10 +267,24 @@ void main() {
       expect(await dao.getWatched(), isEmpty);
     });
 
-    test('xoá row KHÔNG tạo change sync / không đụng bảng khác (AC 6.17 + 6.20)', () async {
+    test('xoá row → enqueue ĐÚNG 1 change DELETE (entity shopping_list_item), '
+        'không đụng bảng data khác (AC 6.20 + hợp đồng sync mới)', () async {
       await dao.delete('sl_watched');
 
-      verifyNever(() => db.insert(any(), any(),
+      final enqueues = verify(() => db.insert('sync_queue', captureAny(),
+              nullColumnHack: any(named: 'nullColumnHack'),
+              conflictAlgorithm: any(named: 'conflictAlgorithm')))
+          .captured
+          .cast<Map<String, dynamic>>();
+      expect(enqueues, hasLength(1));
+      expect(enqueues.single['entity_type'], 'shopping_list_item');
+      expect(enqueues.single['operation'], 'DELETE');
+      expect(enqueues.single['entity_id'], 'sl_watched');
+      // Chỉ đụng bảng queue + bảng list — không đụng bảng data khác.
+      verifyNever(() => db.insert('items', any(),
+          nullColumnHack: any(named: 'nullColumnHack'),
+          conflictAlgorithm: any(named: 'conflictAlgorithm')));
+      verifyNever(() => db.insert('price_history', any(),
           nullColumnHack: any(named: 'nullColumnHack'),
           conflictAlgorithm: any(named: 'conflictAlgorithm')));
       verifyNever(() => db.execute(any(), any()));

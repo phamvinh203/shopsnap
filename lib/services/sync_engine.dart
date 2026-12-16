@@ -3,8 +3,12 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../database/daos/item_dao.dart';
+import '../database/daos/recurring_expense_dao.dart';
+import '../database/daos/shopping_list_dao.dart';
 import '../database/daos/sync_queue_dao.dart';
 import '../models/item_model.dart';
+import '../models/recurring_expense_model.dart';
+import '../models/shopping_list_item_model.dart';
 import '../models/sync_models.dart';
 import 'sync_api_service.dart';
 
@@ -40,6 +44,12 @@ class SyncEngine {
 
   // Callback thông báo khi trạng thái thay đổi
   void Function(SyncStatus status, SyncResult? result)? onStatusChanged;
+
+  /// Gọi 1 lần sau mỗi chu kỳ sync có nhận thay đổi `recurring_expenses`
+  /// (pull hoặc conflict server_wins) — wire vào `RecurringExpenseService
+  /// .rearmAll()` để reminder re-arm theo trạng thái mới (AC 4.11). Optional
+  /// để test không cần dựng notification.
+  Future<void> Function()? onRecurringEntriesChanged;
 
   SyncEngine({
     required this.db,
@@ -155,10 +165,33 @@ class SyncEngine {
       }
 
       // Xử lý xung đột nếu server trả về server_wins
+      var recurringConflictApplied = false;
       for (final conflict in response.conflicts) {
         if (conflict.resolution == 'server_wins' && conflict.serverData != null) {
-          await _applyServerWins(conflict.clientId, conflict.serverData!);
+          // SyncConflict không mang table — tra entityType từ chính batch
+          // vừa push để biết áp serverData vào bảng nào.
+          String? entityType;
+          for (final r in pendingRecords) {
+            if (r.entityId == conflict.clientId) {
+              entityType = r.entityType;
+              break;
+            }
+          }
+          if (entityType != null &&
+              (entityType == 'recurring_expense' ||
+                  entityType == 'shopping_list_item')) {
+            final applied =
+                await _applyServerWinsNonItem(entityType, conflict.clientId, conflict.serverData!);
+            if (applied && entityType == 'recurring_expense') {
+              recurringConflictApplied = true;
+            }
+          } else {
+            await _applyServerWins(conflict.clientId, conflict.serverData!);
+          }
         }
+      }
+      if (recurringConflictApplied) {
+        await onRecurringEntriesChanged?.call();
       }
 
       return (pushed: response.applied, conflicts: response.conflicts.length);
@@ -177,6 +210,7 @@ class SyncEngine {
     final response = await apiService.pull(since: lastSyncedAt);
 
     int pulledCount = 0;
+    var recurringChanged = false;
     for (final change in response.changes) {
       if (change.table == 'items') {
         if (change.operation == 'INSERT' || change.operation == 'UPDATE') {
@@ -204,13 +238,114 @@ class SyncEngine {
           );
           pulledCount++;
         }
+      } else if (change.table == 'recurring_expenses') {
+        // M-2 sync mở khoá (api-spec-v2.md §3) — server passthrough payload
+        // nguyên row local schema v6 của thiết bị push.
+        if (await _applyRecurringChange(change)) {
+          pulledCount++;
+          recurringChanged = true;
+        }
+      } else if (change.table == 'shopping_list') {
+        // F-#6 sync mở khoá — server chưa có bảng riêng, chỉ lưu SyncRecord.
+        if (await _applyShoppingListChange(change)) {
+          pulledCount++;
+        }
       }
+    }
+
+    // Reminder recurring re-arm theo trạng thái mới nhận từ thiết bị khác.
+    if (recurringChanged) {
+      await onRecurringEntriesChanged?.call();
     }
 
     // Cập nhật timestamp lần sync mới nhất
     await syncQueueDao.setLastSyncedAt(response.serverTimestamp);
 
     return (pulled: pulledCount);
+  }
+
+  /// Áp 1 change `recurring_expenses` từ pull. LWW theo `updated_at`: local
+  /// mới hơn hoặc bằng → bỏ qua. Payload lỗi (thiết bị khác schema lạ) → bỏ
+  /// qua row đó, không làm vỡ cả chu kỳ sync. Trả true nếu áp dụng.
+  Future<bool> _applyRecurringChange(SyncItemDto change) async {
+    try {
+      if (change.operation == 'DELETE') {
+        final local = await RecurringExpenseDao(db).findById(change.clientId);
+        if (local == null || local.updatedAt < change.updatedAt) {
+          await RecurringExpenseDao(db).deleteSynced(change.clientId);
+          return true;
+        }
+        return false;
+      }
+      if (change.operation != 'INSERT' && change.operation != 'UPDATE') {
+        return false;
+      }
+      final payloadMap = change.parsedPayload;
+      if (payloadMap.isEmpty) return false;
+      final entry = RecurringExpense.fromMap(payloadMap);
+      final local = await RecurringExpenseDao(db).findById(entry.id);
+      if (local != null && local.updatedAt >= change.updatedAt) {
+        return false; // LWW: bản local mới hơn → giữ nguyên
+      }
+      await RecurringExpenseDao(db).upsertSynced(entry);
+      return true;
+    } catch (_) {
+      return false; // payload lạ/không parse được → skip, sync không vỡ
+    }
+  }
+
+  /// Áp 1 change `shopping_list` từ pull — LWW như recurring; DELETE là
+  /// hard delete (bảng local cũng hard delete — AC 6.5).
+  Future<bool> _applyShoppingListChange(SyncItemDto change) async {
+    try {
+      if (change.operation == 'DELETE') {
+        final local = await ShoppingListItemDao(db).findById(change.clientId);
+        if (local == null || local.updatedAt < change.updatedAt) {
+          await ShoppingListItemDao(db).deleteSynced(change.clientId);
+          return true;
+        }
+        return false;
+      }
+      if (change.operation != 'INSERT' && change.operation != 'UPDATE') {
+        return false;
+      }
+      final payloadMap = change.parsedPayload;
+      if (payloadMap.isEmpty) return false;
+      final item = ShoppingListItem.fromMap(payloadMap);
+      final local = await ShoppingListItemDao(db).findById(item.id);
+      if (local != null && local.updatedAt >= change.updatedAt) {
+        return false; // LWW: bản local mới hơn → giữ nguyên
+      }
+      await ShoppingListItemDao(db).upsertSynced(item);
+      return true;
+    } catch (_) {
+      return false; // payload lạ/không parse được → skip, sync không vỡ
+    }
+  }
+
+  /// Áp phiên bản của server khi push bị server_wins cho entity KHÔNG phải
+  /// items (recurring/shopping list) — so LWW trước khi ghi.
+  Future<bool> _applyServerWinsNonItem(
+    String entityType,
+    String clientId,
+    Map<String, dynamic> serverData,
+  ) async {
+    try {
+      if (entityType == 'recurring_expense') {
+        final entry = RecurringExpense.fromMap(serverData);
+        final local = await RecurringExpenseDao(db).findById(entry.id);
+        if (local != null && local.updatedAt >= entry.updatedAt) return false;
+        await RecurringExpenseDao(db).upsertSynced(entry);
+        return true;
+      }
+      final item = ShoppingListItem.fromMap(serverData);
+      final local = await ShoppingListItemDao(db).findById(item.id);
+      if (local != null && local.updatedAt >= item.updatedAt) return false;
+      await ShoppingListItemDao(db).upsertSynced(item);
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Áp dụng phiên bản của server khi xảy ra xung đột mà server wins

@@ -182,14 +182,21 @@ void main() {
   group('BudgetSettingsScreen — category budget cùng bộ chỉ số (AC 3.9)', () {
     testWidgets('ngân sách monthly theo category → card hiện burn/safe/forecast',
         (tester) async {
-      const categoryBudget = BudgetStatus(
+      String fmt(DateTime d) =>
+          '${d.year.toString().padLeft(4, '0')}-'
+          '${d.month.toString().padLeft(2, '0')}-'
+          '${d.day.toString().padLeft(2, '0')}';
+      final now = DateTime.now();
+      final start = now.subtract(const Duration(days: 10));
+      final end = now.add(const Duration(days: 15));
+      final categoryBudget = BudgetStatus(
         budget: BudgetModel(
           id: 'b-cat',
           amount: 600000,
           period: BudgetPeriod.month,
           categoryId: 'cat_food',
-          startDate: '2026-09-01',
-          endDate: '2026-09-30',
+          startDate: fmt(start),
+          endDate: fmt(end),
           isActive: true,
           createdAt: 0,
         ),

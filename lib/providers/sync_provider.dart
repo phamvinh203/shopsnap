@@ -9,6 +9,7 @@ import 'auth_provider.dart';
 import 'categories_provider.dart';
 import 'database_provider.dart';
 import 'items_provider.dart';
+import 'recurring_expense_provider.dart';
 
 /// Dịch vụ Sync API
 final syncApiServiceProvider = Provider<SyncApiService>((ref) {
@@ -34,6 +35,13 @@ final syncEngineProvider = FutureProvider<SyncEngine>((ref) async {
     itemDao: itemDao,
     apiService: api,
   );
+
+  // Pull/conflict nhận entry recurring từ thiết bị khác → re-arm reminder
+  // (AC 4.11; lỗi notification được nuốt trong service — AC 4.14).
+  engine.onRecurringEntriesChanged = () async {
+    final service = await ref.read(recurringExpenseServiceProvider.future);
+    await service.rearmAll();
+  };
 
   // Khởi động lắng nghe kết nối mạng
   engine.startListening();

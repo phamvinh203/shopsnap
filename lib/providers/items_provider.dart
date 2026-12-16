@@ -5,6 +5,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../core/network/api_exception.dart';
 import '../database/daos/item_dao.dart';
+import '../features/items/data/item_repository.dart';
 import '../models/item_model.dart';
 import '../services/item_api_service.dart';
 import 'auth_provider.dart';
@@ -51,54 +52,19 @@ class ItemsNotifier extends AsyncNotifier<List<ItemModel>> {
   Future<List<ItemModel>> build() async {
     final api  = ref.watch(itemApiServiceProvider);
     final db   = await ref.watch(databaseProvider.future);
-    final dao  = ItemDao(db);
+    final repo = ItemRepository(dao: ItemDao(db), api: api);
     final date = ref.watch(selectedDateProvider);
-
-    final local = await dao.findByDay(date);
 
     // authStateProvider đổi → provider này tự rebuild
     final authenticated = ref.watch(authStateProvider).value?.isAuthenticated == true;
-    if (!authenticated) return local;
-
-    try {
-      // Đợi categories sync xong trước: item server có thể thuộc category chưa
-      // có trong sqflite → FK(category_id) fail. categoriesProvider tự fallback
-      // local khi lỗi nên future này luôn hoàn tất (không chết chờ).
-      await ref.watch(categoriesProvider.future);
-
-      // Lọc theo purchase_date đúng khoảng [dayStart, dayEnd] như findByDay.
-      final start = DateTime(date.year, date.month, date.day);
-      final end   = DateTime(date.year, date.month, date.day, 23, 59, 59, 999);
-
-      // 1 trang tối đa 100 item (limit max của backend) — lặp page tiếp nếu còn.
-      var page = await api.fetchItems(
-        dateFrom: start,
-        dateTo:   end,
-        sort:     'purchase_date',
-        order:    'desc',
-        limit:    100,
-      );
-      var all = page.items;
-      while (page.meta.hasNext && page.meta.page < 10) {
-        page = await api.fetchItems(
-          page:     page.meta.page + 1,
-          dateFrom: start,
-          dateTo:   end,
-          sort:     'purchase_date',
-          order:    'desc',
-          limit:    100,
-        );
-        all = [...all, ...page.items];
-      }
-
-      for (final item in all) {
-        await dao.upsertSynced(item);
-      }
-      return await dao.findByDay(date); // merged: server + local-only của ngày này
-    } catch (_) {
-      // Mất mạng / token chết giữa chừng → dùng local, không báo lỗi vỡ UI
-      return local;
-    }
+    return repo.getItemsByDay(
+      date,
+      authenticated: authenticated,
+      // Đợi categories sync xong trước để đảm bảo FK(category_id) hợp lệ
+      ensureCategoriesSynced: () async {
+        await ref.watch(categoriesProvider.future);
+      },
+    );
   }
 
   /// Thêm item:
